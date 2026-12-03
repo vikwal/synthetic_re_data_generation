@@ -6,7 +6,7 @@
   <title>Sign in · Synthetic Renewables</title>
   <script>window.BASE_PATH = "{{ base }}";</script>
   <link rel="icon" type="image/svg+xml" href="{{ base }}/static/img/favicon.svg">
-  <link rel="stylesheet" href="{{ base }}/static/style.css?v=26">
+  <link rel="stylesheet" href="{{ base }}/static/style.css?v=28">
 </head>
 <body class="login-body">
   <div class="lang-switch seg login-lang" role="group" aria-label="Language">
@@ -22,7 +22,8 @@
         <li>Build wind and solar parks for a location in Germany</li>
         <li>Compare with your real park data</li>
         <li>Train and use forecasting models</li>
-      </ul></div>
+      </ul>
+      <a class="hero-link" href="https://www.h-ka.de/en/idss/projects/federatedforecasts" data-href-de="https://www.h-ka.de/idss/federated-forecasts" target="_blank" rel="noopener">About the project</a></div>
       <svg class="login-art" viewBox="0 0 600 260" aria-hidden="true" preserveAspectRatio="xMidYMax meet">
         <circle cx="505" cy="62" r="34" fill="#fde68a" opacity=".9"/>
         <circle cx="505" cy="62" r="52" fill="#fde68a" opacity=".18"/>
@@ -47,8 +48,7 @@
         <label>Password<input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
         <div id="login-error" class="login-error" role="alert" hidden></div>
         <button type="submit" class="btn primary" id="login-btn">Sign in</button>
-        <p class="login-note">No account yet? Ask the administrator.</p>
-      </form>
+        <p class="login-note">No account yet? Ask the project team.</p>      </form>
       <div class="login-logos">
         <img src="{{ base }}/static/img/HKA_Logo.png" alt="Hochschule Karlsruhe" class="logo-hka">
         <span class="logo-divider"></span>
@@ -57,6 +57,6 @@
       </div>
     </section>
   </main>
-  <script type="module" src="{{ base }}/static/js/login.js?v=26"></script>
+  <script type="module" src="{{ base }}/static/js/login.js?v=27"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import core, jobs, layout, mlmodels, mlprep, mlservice, nwp, parkdata, parkfile, realcompare, service, storage
+from . import core, jobs, layout, mlmodels, mlprep, mlservice, nwp, parkdata, parkfile, realcompare, reports, service, storage, weather
 from .schemas import CompareRequest, FinetuneRequest, ParkFileRequest, RealCompareRequest, TrainRequest, LayoutRequest, ScenarioCreate, ScenarioUpdate, SolarParams, WindParams
 
 router = APIRouter(prefix="/api")
@@ -30,13 +30,10 @@ def _defaults(kind: str) -> dict:
 # ---------------------------------------------------------------- reference data
 @router.get("/bootstrap")
 def bootstrap():
-    stations = core.solar_stations()
     return {
         "turbine_types": core.turbine_types(),
         "solar_defaults": SolarParams().model_dump(),
         "wind_defaults": _wind_defaults(),
-        "solar_stations": [{"id": r.station_id, "lat": float(r.latitude), "lon": float(r.longitude)}
-                           for r in stations.itertuples()],
     }
 
 
@@ -56,6 +53,66 @@ def nearest_grid(lat: float, lon: float):
 @router.get("/nearest-station")
 def nearest_station(lat: float, lon: float):
     return core.find_nearest_station(lat, lon)
+
+
+@router.get("/solar-location")
+def solar_location(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180)):
+    """The irradiance / weather sources for a solar pin."""
+    return core.solar_location_info(lat, lon)
+
+
+# ---------------------------------------------------------------- weather downloads
+@router.get("/weather/catalogue")
+def weather_catalogue():
+    return weather.catalogue()
+
+
+@router.post("/weather/estimate")
+def weather_estimate(req: weather.DownloadRequest):
+    try:
+        return weather.estimate(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.post("/weather/downloads", status_code=202)
+def weather_start(req: weather.DownloadRequest):
+    try:
+        did = weather.create(req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    job = jobs.manager.submit(lambda progress: weather.run_download(did, progress), kind="download")
+    weather.attach_job(did, job["id"])
+    return {"id": did, "job": job}
+
+
+@router.get("/weather/downloads")
+def weather_downloads():
+    return {"downloads": weather.list_downloads()}
+
+
+@router.get("/weather/downloads/{did}/file")
+def weather_file(did: str):
+    path, meta = weather.file_path(did)
+    req, a = meta["request"], meta["request"]["area"]
+    if a.get("hidden"):
+        where = meta["id"][:6]                                    # the location is not part of the name
+    elif a.get("mode") == "all":
+        where = "all"
+    elif a.get("mode") == "box":
+        where = f"box_{a['south']:.2f}_{a['north']:.2f}_{a['west']:.2f}_{a['east']:.2f}"
+    else:
+        where = f"lat{a['lat']:.3f}_lon{a['lon']:.3f}"
+    name = f"{meta['dataset']}_{where}_{req['start']}_{req['end']}{path.suffix}"
+    return FileResponse(path, media_type="application/octet-stream", filename=name)
+
+
+@router.delete("/weather/downloads/{did}", status_code=204)
+def weather_delete(did: str):
+    try:
+        weather.delete(did)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
 
 
 @router.get("/grid-points")
@@ -217,6 +274,21 @@ def result_parquet(rid: str):
                         filename=f"{meta['kind']}_{rid}.parquet")
 
 
+@router.get("/results/{rid}/report")
+def result_report(rid: str, download: bool = False):
+    """The PV park report of a result (HTML page). Only results placed at a report park have one."""
+    rep = reports.for_result(storage.get_result_meta(rid))
+    if rep is None:
+        raise HTTPException(404, "There is no report for this result.")
+    try:
+        path = reports.file_path(rep["id"])
+    except FileNotFoundError:
+        raise HTTPException(404, "There is no report for this result.")
+    if download:
+        return FileResponse(path, media_type="text/html", filename=f"report_{rep['id']}.html")
+    return FileResponse(path, media_type="text/html")
+
+
 @router.get("/results/{rid}/summary.json")
 def result_summary(rid: str):
     meta = storage.get_result_meta(rid)
@@ -302,7 +374,7 @@ def ml_train(req: TrainRequest):
             "train_from": req.train_from, "train_until": req.train_until, "val_until": req.val_until, "refit_full": req.refit_full, "lead_from": req.lead_from, "lead_to": req.lead_to,
             "hyperparams": req.model_dump(exclude={"name", "architecture", "result_ids", "features", "weather_source", "weather_sources",
                                                    "power_lag_hours", "train_from", "train_until", "val_until", "refit_full", "lead_from", "lead_to"})}
-    return jobs.manager.submit(lambda progress: mlservice.run_training(spec, progress))
+    return jobs.manager.submit(lambda progress: mlservice.run_training(spec, progress), kind="train")
 
 
 @router.get("/ml/models/{mid}")
@@ -339,4 +411,4 @@ def ml_finetune(mid: str, req: FinetuneRequest):
         raise HTTPException(400, opts["reason"])
     spec = req.model_dump()
     spec["model_id"] = mid
-    return jobs.manager.submit(lambda progress: mlservice.run_finetune(spec, progress))
+    return jobs.manager.submit(lambda progress: mlservice.run_finetune(spec, progress), kind="train")

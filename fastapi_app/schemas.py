@@ -35,7 +35,6 @@ class SolarParams(BaseModel):
     gamma_pdc: float = -0.0035
     albedo: float = Field(default=0.25, ge=0, le=1)
     eta_inv_nom: float = Field(default=0.96, gt=0, le=1)
-    weather_source: Literal["stations", "external"] = "stations"      # local station files, or the external weather service
 
 
 class ScenarioCreate(BaseModel):

@@ -1,7 +1,7 @@
 // Compare view with two modes: synthetic vs synthetic, and real vs synthetic.
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=28";
 import { h, toast, fmt } from "./ui.js?v=26";
-import { tr } from "./i18n.js?v=26";
+import { tr } from "./i18n.js?v=41";
 
 const PLOT_CONFIG = { responsive: true, displaylogo: false };
 const label = (r) => `${r.scenario_name} · ${r.kind} · ${new Date(r.created).toLocaleString()}`;

@@ -319,10 +319,12 @@ def train(arch: str, Xtr: np.ndarray, ytr: np.ndarray, Xva: np.ndarray, yva: np.
 
     torch.manual_seed(hp["seed"])
     np.random.seed(hp["seed"])
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")      # a GPU is used when there is one
     if init is not None:
         net = init.net
     else:
         net = _build_torch(arch, F, L, hp, n_out)
+    net.to(dev)
     if freeze:
         for name, p in net.named_parameters():
             p.requires_grad = name.startswith("head")
@@ -339,12 +341,12 @@ def train(arch: str, Xtr: np.ndarray, ytr: np.ndarray, Xva: np.ndarray, yva: np.
 
     for epoch in range(hp["epochs"]):
         net.train()
-        perm = torch.randperm(n)
+        perm = torch.randperm(n)                      # the data stays in RAM; each batch is moved to the device
         total = 0.0
         for i in range(0, n, bs):
             idx = perm[i:i + bs]
             opt.zero_grad()
-            loss = loss_fn(net(xt[idx]), yt[idx])
+            loss = loss_fn(net(xt[idx].to(dev)), yt[idx].to(dev))
             loss.backward()
             nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
@@ -354,7 +356,7 @@ def train(arch: str, Xtr: np.ndarray, ytr: np.ndarray, Xva: np.ndarray, yva: np.
         cnt = 0
         with torch.no_grad():
             for i in range(0, len(xv), 1024):
-                diff = net(xv[i:i + 1024]) - yv[i:i + 1024]
+                diff = net(xv[i:i + 1024].to(dev)) - yv[i:i + 1024].to(dev)
                 se += float((diff ** 2).sum())
                 ae += float(diff.abs().sum())
                 cnt += diff.numel()
@@ -375,4 +377,6 @@ def train(arch: str, Xtr: np.ndarray, ytr: np.ndarray, Xva: np.ndarray, yva: np.
         net.load_state_dict(best_state)
     for p in net.parameters():
         p.requires_grad = True
+    net.cpu()                                          # the model is saved and used for prediction on the CPU
+    hist["device"] = "cuda" if dev.type == "cuda" else "cpu"
     return TorchModel(arch, net, hp, F, L, n_out), hist

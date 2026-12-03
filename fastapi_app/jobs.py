@@ -18,13 +18,20 @@ ProgressFn = Callable[[float, str], None]
 
 
 class JobManager:
-    def __init__(self, workers: int = 2, keep: int = 50):
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="job")
+    def __init__(self, workers: int = 3, train_workers: int = 1, download_workers: int = 1, keep: int = 50):
+        # Separate pools: data generation runs in parallel, pre-training (RAM-heavy) and weather downloads (database-heavy)
+        # one at a time each, the rest waits queued.
+        self._pools = {
+            "generate": ThreadPoolExecutor(max_workers=workers, thread_name_prefix="job"),
+            "train": ThreadPoolExecutor(max_workers=train_workers, thread_name_prefix="train"),
+            "download": ThreadPoolExecutor(max_workers=download_workers, thread_name_prefix="download"),
+        }
         self._jobs: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self._lock = threading.Lock()
         self._keep = keep
 
-    def submit(self, fn: Callable[[ProgressFn], Any], scenario_id: Optional[str] = None) -> Dict[str, Any]:
+    def submit(self, fn: Callable[[ProgressFn], Any], scenario_id: Optional[str] = None,
+               kind: str = "generate") -> Dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
         job = {"id": job_id, "scenario_id": scenario_id, "status": "queued", "progress": 0.0,
                "message": "Queued", "result_id": None, "error": None, "created": time.time(),
@@ -35,7 +42,7 @@ class JobManager:
                 self._jobs.popitem(last=False)
         log.info("job %s submitted (scenario %s)", job_id, scenario_id)
         ctx = contextvars.copy_context()                      # the worker thread runs as the user who started the job
-        self._pool.submit(ctx.run, self._run, job_id, fn)
+        self._pools[kind].submit(ctx.run, self._run, job_id, fn)
         return self.get(job_id)
 
     def get(self, job_id: str, owner_check: bool = False) -> Optional[Dict[str, Any]]:
@@ -69,4 +76,4 @@ class JobManager:
             self._update(job_id, status="error", error=str(exc) or exc.__class__.__name__, message="Failed")
 
 
-manager = JobManager(workers=settings.JOB_WORKERS)
+manager = JobManager(workers=settings.JOB_WORKERS, train_workers=settings.TRAIN_WORKERS, download_workers=settings.DOWNLOAD_WORKERS)

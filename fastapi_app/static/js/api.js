@@ -1,5 +1,5 @@
 // Thin fetch wrapper around the JSON API.
-import { trDeep } from "./i18n.js?v=26";
+import { trDeep } from "./i18n.js?v=41";
 
 // Plotly figures are built on the server in English; translate their texts for the chosen language.
 const figs = (d) => { if (d && d.figures) d.figures = trDeep(d.figures); return d; };
@@ -35,6 +35,7 @@ export const api = {
   search: (q) => req("GET", `/api/search?${qs({ q })}`),
   nearestGrid: (lat, lon) => req("GET", `/api/nearest-grid?${qs({ lat, lon })}`),
   nearestStation: (lat, lon) => req("GET", `/api/nearest-station?${qs({ lat, lon })}`),
+  solarLocation: (lat, lon) => req("GET", `/api/solar-location?${qs({ lat, lon })}`),
   gridPoints: (b) => req("GET", `/api/grid-points?${qs(b)}`),
   turbineSpecs: (name) => req("GET", `/api/turbine-specs?${qs({ name })}`),
   layout: (body) => req("POST", "/api/layout", body),
@@ -64,6 +65,12 @@ export const api = {
   parseParkFile: (body) => req("POST", "/api/wind/parks/parse", body),
   compareReal: (body) => req("POST", "/api/compare/real", body).then(figs),
   compare: (ids) => req("POST", "/api/compare", { result_ids: ids }).then(figs),
+
+  weatherCatalogue: () => req("GET", "/api/weather/catalogue"),
+  weatherEstimate: (body) => req("POST", "/api/weather/estimate", body),
+  weatherDownload: (body) => req("POST", "/api/weather/downloads", body),
+  weatherDownloads: () => req("GET", "/api/weather/downloads"),
+  weatherDelete: (id) => req("DELETE", `/api/weather/downloads/${id}`),
 };
 
 // Poll a background job until it finishes; `onUpdate(job)` is called on every poll.

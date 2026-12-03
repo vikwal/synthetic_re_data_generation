@@ -257,6 +257,23 @@ def delete_result(rid: str) -> None:
         _frames.pop((user_key(), rid), None)
 
 
+def delete_older_results(scenario_id: str, keep_rid: str) -> int:
+    """A scenario keeps only its newest result: every other result of the scenario is deleted. Returns how many."""
+    _, rs = _dirs()
+    gone = 0
+    with _lock:
+        for meta_path in rs.glob("*.json"):
+            if meta_path.stem == keep_rid:
+                continue
+            try:
+                if json.loads(meta_path.read_text()).get("scenario_id") == scenario_id:
+                    delete_result(meta_path.stem)
+                    gone += 1
+            except (ValueError, OSError):
+                continue
+    return gone
+
+
 def _remember(rid: str, df: pd.DataFrame) -> None:
     key = (user_key(), rid)
     _frames[key] = df

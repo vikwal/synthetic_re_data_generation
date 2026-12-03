@@ -6,7 +6,9 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "fastapi_app" / "data"      # weather, solar and master data (a read-only volume in Docker)
-CONFIG_PATH = Path(os.environ.get("SYNTH_RE_CONFIG") or PROJECT_ROOT / "config.yaml")
+# The dashboard has its own config (wind and PV parameters, turbine files, feature names), separate from the configs of
+# the other data generation. SYNTH_RE_CONFIG points to another file.
+CONFIG_PATH = Path(os.environ.get("SYNTH_RE_CONFIG") or PROJECT_ROOT / "fastapi_app" / "dashboard_config.yaml")
 GRID_DIR = Path(os.environ.get("SYNTH_RE_ERA5_DIR") or DATA_DIR / "parquet" / "grid_points")   # ERA5 weather files
 # Optional: read the ERA5 grid points from PostgreSQL instead of GRID_DIR (see utils/import_era5_to_postgres.py).
 # Example: postgresql://era5_user:PASSWORD@localhost:5432/era5. Unset = parquet files, as before.
@@ -37,14 +39,16 @@ SESSION_HOURS = float(os.environ.get("SYNTH_RE_SESSION_HOURS", "12"))
 _base = os.environ.get("SYNTH_RE_BASE_PATH", "").strip().strip("/")
 BASE_PATH = f"/{_base}" if _base else ""
 
-# External weather service for solar (placeholder until a real one is connected). Empty URL = built-in stand-in.
-# Every location is requested once for this fixed period and then cached per user.
-PV_SERVICE_URL = os.environ.get("SYNTH_RE_PV_SERVICE_URL", "").strip()
-PV_SERVICE_TOKEN = os.environ.get("SYNTH_RE_PV_SERVICE_TOKEN", "").strip()
-PV_SERVICE_START = os.environ.get("SYNTH_RE_PV_SERVICE_START", "2023-01-01")
-PV_SERVICE_END = os.environ.get("SYNTH_RE_PV_SERVICE_END", "2024-12-31")
-PV_SERVICE_TIMEOUT = float(os.environ.get("SYNTH_RE_PV_SERVICE_TIMEOUT", "120"))
-
 MAX_RESULTS_IN_MEMORY = int(os.environ.get("SYNTH_RE_MAX_RESULTS_IN_MEMORY", "8"))
-JOB_WORKERS = int(os.environ.get("SYNTH_RE_JOB_WORKERS", "2"))
+JOB_WORKERS = int(os.environ.get("SYNTH_RE_JOB_WORKERS", "3"))        # data generation runs at the same time
+TRAIN_WORKERS = int(os.environ.get("SYNTH_RE_TRAIN_WORKERS", "1"))    # pre-training / fine-tuning runs at the same time
+DOWNLOAD_WORKERS = int(os.environ.get("SYNTH_RE_DOWNLOAD_WORKERS", "1"))   # weather downloads prepared at the same time
+# ICON-D2 forecasts as Zarr stores (icon_d2_sl.zarr, icon_d2_rad.zarr); mounted at /zarr in Docker (see compose.yaml)
+ICON_D2_DIR = Path(os.environ.get("SYNTH_RE_ICON_D2_DIR", "/zarr"))
+# HTML reports of PV parks (SEL<number>.html); mounted at /reports in Docker (see compose.yaml)
+REPORTS_DIR = Path(os.environ.get("SYNTH_RE_REPORTS_DIR", "/reports"))
+# Optional GPU server (e.g. over Tailscale): neural-network training (GRU / TCN / TFT) runs there when it answers; otherwise
+# it runs here. Example: SYNTH_RE_GPU_URL=http://100.64.0.12:9000  SYNTH_RE_GPU_TOKEN=<same secret as on the GPU server>
+GPU_URL = (os.environ.get("SYNTH_RE_GPU_URL") or "").strip().rstrip("/") or None
+GPU_TOKEN = os.environ.get("SYNTH_RE_GPU_TOKEN") or ""
 MAX_TURBINES = 200

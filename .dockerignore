@@ -11,3 +11,11 @@ fastapi_app/storage/
 fastapi_app/data/
 *.ipynb
 .ipynb_checkpoints/
+
+# Research material the dashboard never imports
+/results/
+/evaluation/
+/docs/
+/scripts/
+/tests/
+/misc/

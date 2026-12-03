@@ -1,6 +1,6 @@
 # Synthetic Renewables — FastAPI app (v2)
 
-A local scenario workspace for synthetic wind and solar generation. Weather, solar and master data live in `fastapi_app/data/`; the model configuration is `config.yaml` in the project root.
+A local scenario workspace for synthetic wind and solar generation. Weather, solar and master data live in `fastapi_app/data/`; the dashboard's configuration is `fastapi_app/dashboard_config.yaml` (separate from the configs of the other data generation).
 
 ## Run
 

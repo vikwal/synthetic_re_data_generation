@@ -7,6 +7,7 @@ Pure numpy/pandas; no ML framework required.
 """
 from __future__ import annotations
 
+import re
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -58,6 +59,10 @@ FEATURE_CATALOG = {
         ("season", "Time of year", "day of the year"),
     ],
 }
+# Real model layers of ICON-D2 (multi-level store): `<input>_L<layer>`, e.g. u_L60, wind_speed_L60, t_L60, p_L60, qv_L60.
+LAYER_INPUTS = ("wind_speed", "u", "v", "t", "p", "qv")
+LAYER_RE = re.compile(r"^(wind_speed|u|v|t|p|qv)_L(\d+)$")
+LAYERED_SOURCES = ("srv_icon_d2",)
 TIME_GROUPS = {"time_of_day": ["hour_sin", "hour_cos"], "season": ["doy_sin", "doy_cos"]}
 
 
@@ -88,6 +93,8 @@ def resolve_features_multi(selected: Optional[List[str]], kind: str, sources: Li
     valid = [f"{s}:{i}" for s in sources for i in ids]
     if selected is None:
         return valid, list(TIME_FEATURES)
+    layered = lambda f: ":" in f and f.split(":", 1)[0] in LAYERED_SOURCES and LAYER_RE.match(f.split(":", 1)[1])   # noqa: E731
+    valid = valid + [f for f in selected if layered(f) and f.split(":", 1)[0] in sources]
     unknown = [f for f in selected if f not in valid and f not in TIME_GROUPS]
     if unknown:
         raise ValueError(f"Unknown feature(s) for {kind} data: {', '.join(unknown)}")
@@ -106,6 +113,8 @@ def resolve_features(selected: Optional[List[str]], kind: str,
         return (None if source in (None, "era5") else [i for i, _, _ in FEATURE_CATALOG[catalog_key(kind, source)]],
                 list(TIME_FEATURES))
     valid = {i for i, _, _ in FEATURE_CATALOG[catalog_key(kind, source)]}
+    if source in LAYERED_SOURCES:
+        valid |= {f for f in selected if LAYER_RE.match(f)}
     unknown = [f for f in selected if f not in valid and f not in TIME_GROUPS]
     if unknown:
         raise ValueError(f"Unknown feature(s) for {kind} data: {', '.join(unknown)}")

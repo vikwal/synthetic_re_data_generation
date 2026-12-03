@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
-from . import charts, mlmodels, mlprep, nwp, realcompare, storage
+from . import charts, gpuclient, mlmodels, mlprep, nwp, realcompare, storage
 from .charts import ACCENT, SLATE, _axis, _clean, _layout, fig
 
 ProgressFn = Callable[[float, str], None]
@@ -107,10 +107,10 @@ def run_training(spec: Dict[str, Any], progress: ProgressFn) -> str:
             weather = chosen
         wx = None
         if multi:
-            wx, notes = nwp.weather_multi(sources, meta, lead)
+            wx, notes = nwp.weather_multi(sources, meta, lead, weather)
             points.extend(notes)
         elif source != "era5":
-            wx, note = nwp.weather_for(source, meta, lead)
+            wx, note = nwp.weather_for(source, meta, lead, weather)
             points.append(note)
         Xw, yw, tw, feats = mlprep.prepare(storage.get_result_df(rid), kind, meta["summary"]["capacity_w"],
                                            hp["lookback"], weather=weather, time_cols=time_cols, weather_df=wx,
@@ -134,7 +134,7 @@ def run_training(spec: Dict[str, Any], progress: ProgressFn) -> str:
     Xtr_s, Xva_s = mlprep.apply_scaler(Xtr, scaler), mlprep.apply_scaler(Xva, scaler)
 
     refit = bool(spec.get("refit_full")) and arch != "linear"
-    model, hist = mlmodels.train(arch, Xtr_s, ytr, Xva_s, yva, hp,
+    model, hist = gpuclient.train(arch, Xtr_s, ytr, Xva_s, yva, hp,
                                  progress=_scaled_progress(progress, 0.08, 0.6 if refit else 0.95))
     pred_va = model.predict(Xva_s)                           # metrics and plots always describe this held-out run
     pred_tr = model.predict(Xtr_s[:20000])
@@ -148,7 +148,7 @@ def run_training(spec: Dict[str, Any], progress: ProgressFn) -> str:
         Xall_s = mlprep.apply_scaler(Xall, scaler)
         hp2 = {**hp, "epochs": best_epoch, "early_stopping": False}
         progress(0.62, f"Retraining on all data for {best_epoch} epochs")
-        model, _ = mlmodels.train(arch, Xall_s, yall, mlprep.apply_scaler(Xva, scaler), yva, hp2,
+        model, _ = gpuclient.train(arch, Xall_s, yall, mlprep.apply_scaler(Xva, scaler), yva, hp2,
                                   progress=_scaled_progress(progress, 0.62, 0.95), restore_best=False)
         refit_info = {"best_epoch": best_epoch, "epochs": best_epoch, "n_samples": int(len(yall))}
 
@@ -199,9 +199,9 @@ def run_finetune(spec: Dict[str, Any], progress: ProgressFn) -> str:
     sources = parent.get("weather_sources") or [source]       # the same weather model(s) as the pre-training
     wx, points = None, []
     if len(sources) > 1:
-        wx, points = nwp.weather_multi(sources, src_meta, _lead_of(parent))
+        wx, points = nwp.weather_multi(sources, src_meta, _lead_of(parent), parent["weather_features"])
     elif source != "era5":
-        wx, note = nwp.weather_for(source, src_meta, _lead_of(parent))
+        wx, note = nwp.weather_for(source, src_meta, _lead_of(parent), parent["weather_features"])
         points.append(note)
     Xw, yw, tw, _ = mlprep.prepare(storage.get_result_df(spec["feature_result_id"]), kind, capacity,
                                    parent["lookback"], weather=parent["weather_features"], target=target,
@@ -219,7 +219,7 @@ def run_finetune(spec: Dict[str, Any], progress: ProgressFn) -> str:
     pre = mlmodels.load_model(arch, storage.model_weights_path(parent["id"]))
     zero_shot = pre.predict(Xva_s)
 
-    model, hist = mlmodels.train(arch, Xtr_s, ytr, Xva_s, yva, hp, progress=_scaled_progress(progress, 0.12, 0.95),
+    model, hist = gpuclient.train(arch, Xtr_s, ytr, Xva_s, yva, hp, progress=_scaled_progress(progress, 0.12, 0.95),
                                  init=pre, freeze=bool(spec.get("freeze_backbone")))
     tuned = model.predict(Xva_s)
 

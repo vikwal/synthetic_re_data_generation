@@ -1,7 +1,7 @@
 // Setup view: Leaflet map + docked inspector. Edits autosave to the scenario.
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=28";
 import { h, toast, debounce } from "./ui.js?v=26";
-import { tr } from "./i18n.js?v=26";
+import { tr } from "./i18n.js?v=41";
 import { filePicker } from "./compare.js?v=26";
 
 const BASEMAPS = {
@@ -17,7 +17,7 @@ export function mountSetup(container, scenario, boot, onChange) {
   if (scenario.kind === "wind" && params.annual_degradation == null) params.annual_degradation = boot.wind_defaults.annual_degradation;
   const kind = scenario.kind;
   if (kind === "wind") params.turbines.forEach((t) => { if (!t.commissioning_date) t.commissioning_date = DEFAULT_COMMISSIONING; });
-  const state = { selected: null, addMode: false, specs: {}, parkFile: null };
+  const state = { selected: null, addMode: false, specs: {}, parkFile: null, locInfo: null };   // locInfo: undefined = looking up
 
   const mapEl = h("div", { id: "map" });
   const mapWrap = h("div", { class: "map-wrap" }, mapEl);
@@ -32,12 +32,11 @@ export function mountSetup(container, scenario, boot, onChange) {
   // ---------------------------------------------------------------- map
   const map = L.map(mapEl, { zoomControl: true }).setView([51.2, 10.4], 6);
   const bases = {};
-  for (const [name, [url, attr]] of Object.entries(BASEMAPS)) bases[name] = L.tileLayer(url, { attribution: attr, maxZoom: 19 });
+  for (const [name, [url, attr]] of Object.entries(BASEMAPS)) bases[name] = L.tileLayer(url, { attribution: attr, maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin" });
   bases.Streets.addTo(map);
   const gridLayer = L.layerGroup();
-  const stationLayer = L.layerGroup();
   const turbineLayer = L.layerGroup().addTo(map);
-  const overlays = kind === "wind" ? { "NWP grid points": gridLayer, Turbines: turbineLayer } : { "Solar stations": stationLayer };
+  const overlays = kind === "wind" ? { "NWP grid points": gridLayer, Turbines: turbineLayer } : {};
   L.control.layers(bases, overlays, { position: "topright" }).addTo(map);
 
   // search box
@@ -75,13 +74,6 @@ export function mountSetup(container, scenario, boot, onChange) {
   map.on("moveend", debounce(loadGrid, 300));
   map.on("overlayadd overlayremove", loadGrid);
 
-  if (kind === "solar") {
-    boot.solar_stations.forEach((s) =>
-      L.circleMarker([s.lat, s.lon], { radius: 4, color: "#f59e0b", weight: 1, fillOpacity: 0.7 })
-        .bindTooltip(`Station ${s.id}`).addTo(stationLayer));
-    stationLayer.addTo(map);
-  }
-
   // ---------------------------------------------------------------- markers
   let solarMarker = null;
   // Solar marker: a small array of tilted panels (2 rows x 3); the map position is the centre of the array.
@@ -105,7 +97,7 @@ export function mountSetup(container, scenario, boot, onChange) {
   }
   async function setSolar(lat, lon) {
     params.lat = +lat.toFixed(5); params.lon = +lon.toFixed(5);
-    drawSolar(); renderInspector(); save();
+    drawSolar(); loadLoc(); renderInspector(); save();
   }
 
   // Turbine marker: a small wind turbine (tower + three blades), sized by the model's rotor diameter.
@@ -236,27 +228,61 @@ export function mountSetup(container, scenario, boot, onChange) {
     return s;
   }
 
+  // ---------------------------------------------------------------- solar location box (place, coordinates, data sources)
+  // One element that is filled in place, so a late answer does not rebuild the form (and steal focus from a field).
+  const locBox = h("div", { class: "sect" });
+  const ICON = (d) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const ICON_PIN = ICON('<path d="M12 21s-7-6.2-7-11a7 7 0 1 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>');
+  const ICON_COPY = ICON('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>');
+  const ICON_SUN = ICON('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>');
+  const ICON_GRID = ICON('<circle cx="6" cy="6" r="1.5"/><circle cx="12" cy="6" r="1.5"/><circle cx="18" cy="6" r="1.5"/><circle cx="6" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/><circle cx="6" cy="18" r="1.5"/><circle cx="12" cy="18" r="1.5"/><circle cx="18" cy="18" r="1.5"/>');
+  const deg = (v, pos, neg) => `${Math.abs(v).toFixed(4)}° ${v >= 0 ? pos : neg}`;
+  let locSeq = 0;
+
+  async function loadLoc() {
+    if (kind !== "solar" || params.lat == null) return;
+    const seq = ++locSeq;
+    state.locInfo = undefined; renderLoc();
+    let info = null;
+    try { info = await api.solarLocation(params.lat, params.lon); } catch (_) { /* the box also works without it */ }
+    if (seq !== locSeq) return;                                   // the pin moved again meanwhile
+    state.locInfo = info; renderLoc();
+  }
+
+  function sourceRow(icon, label, s) {
+    if (!s) return null;
+    const detail = s.station_id ? `${tr("station")} ${s.station_id}, ${s.distance_km} km`
+      : `${tr("grid point")} ${s.lat.toFixed(2)}°, ${s.lon.toFixed(2)}°, ${s.distance_km} km`;
+    return h("div", { class: "loc-row" }, h("span", { class: "loc-ic", html: icon }),
+      h("span", { class: "v" }, `${tr(label)} `, h("b", {}, s.source), ` ${detail}`));
+  }
+
+  function renderLoc() {
+    if (kind !== "solar") return;
+    const body = [];
+    if (params.lat == null) {
+      body.push(h("p", { class: "hint" }, "Click the map to place the plant. Drag the pin to adjust."));
+    } else {
+      const info = state.locInfo;
+      body.push(h("div", { class: "loc-head" },
+        h("span", { class: "loc-ic", html: ICON_PIN }),
+        h("div", { class: "loc-coord" }, `${deg(params.lat, "N", "S")}, ${deg(params.lon, "E", "W")}`),
+        h("button", { class: "icon-btn", type: "button", title: tr("Copy coordinates"), "aria-label": tr("Copy coordinates"), html: ICON_COPY,
+          onclick: () => navigator.clipboard.writeText(`${params.lat}, ${params.lon}`).then(() => toast(tr("Copied"))).catch(() => {}) })));
+      if (info === undefined) body.push(h("p", { class: "hint" }, "Looking up…"));
+      else if (info) body.push(h("div", { class: "loc-rows" }, sourceRow(ICON_SUN, "Irradiance", info.irradiance), sourceRow(ICON_GRID, "Weather", info.weather)));
+    }
+    locBox.replaceChildren(h("h3", {}, "Location"), ...body);
+  }
+
   function renderInspector() {
     inspector.replaceChildren(...(kind === "wind" ? windInspector() : solarInspector()));
   }
 
-  function weatherSourceSelect() {
-    const opts = [["stations", "Local stations"], ["external", "External service"]];
-    const s = h("select", {}, opts.map(([v, l]) => h("option", { value: v, selected: (params.weather_source || "stations") === v }, l)));
-    s.addEventListener("change", () => { params.weather_source = s.value; renderInspector(); save(); });
-    return s;
-  }
-
   function solarInspector() {
+    renderLoc();
     return [
-      h("div", { class: "sect" }, h("h3", {}, "Location"),
-        params.lat == null ? h("p", { class: "hint" }, "Click the map to place the plant. Drag the pin to adjust.")
-          : h("p", { class: "hint" }, `${params.lat.toFixed(4)}, ${params.lon.toFixed(4)}`)),
-      h("div", { class: "sect" }, h("h3", {}, "Weather data"),
-        field("Source", weatherSourceSelect()),
-        h("p", { class: "hint" }, params.weather_source === "external"
-          ? "Hourly weather for this location is requested once from the weather service and then stored in your account, so the same location is not requested again."
-          : "Uses the nearest weather station from the local data.")),
+      locBox,
       h("div", { class: "sect" }, h("h3", {}, "PV system"),
         field("DC rating (W)", num(params, "dc_rating_watts", { min: 1 })),
         h("div", { class: "row" }, field("Tilt (°)", num(params, "surface_tilt", { min: 0, max: 90 })),
@@ -306,7 +332,7 @@ export function mountSetup(container, scenario, boot, onChange) {
     return parts;
   }
 
-  drawSolar(); drawTurbines(); renderInspector(); fitAll();
+  drawSolar(); drawTurbines(); renderInspector(); fitAll(); loadLoc();
   setTimeout(() => map.invalidateSize(), 50);
   return { destroy: () => map.remove() };
 }

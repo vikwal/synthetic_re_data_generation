@@ -51,7 +51,9 @@ def coverage(model: str) -> Optional[Tuple[str, str]]:
 
 def sources() -> List[dict]:
     """Weather sources the pre-train tab can offer: the generated run's own (ERA5) plus every NWP model with data."""
-    from . import parkdata, servernwp                          # sample-package runs; forecasts stored on the server
+    from . import dbnwp, parkdata, servernwp                   # sample-package runs; forecasts stored on the server
+    if dbnwp.active():                                         # server: ICON-D2 from the Zarr archive, ECMWF from the database
+        return dbnwp.sources()
     if servernwp.root() is not None:                           # on the server only its own ICON-D2 and ECMWF are offered
         out = []
         for sid, (label, desc, _folder, lead_max) in servernwp.SOURCE_INFO.items():
@@ -89,7 +91,7 @@ def has_lead(source: str) -> bool:
     return is_package(source) or servernwp.is_server(source)
 
 
-def weather_for(source: str, meta: Dict, lead: Optional[Tuple[int, int]] = None) -> Tuple[pd.DataFrame, dict]:
+def weather_for(source: str, meta: Dict, lead: Optional[Tuple[int, int]] = None, want=None) -> Tuple[pd.DataFrame, dict]:
     """Weather of a generated run from the chosen source. Package sources need a run imported from the package."""
     if is_package(source):
         from . import parkdata
@@ -99,19 +101,23 @@ def weather_for(source: str, meta: Dict, lead: Optional[Tuple[int, int]] = None)
                              "Choose one of those parks, or another weather model.")
         lo, hi = lead or parkdata.DEFAULT_LEAD
         return parkdata.load_weather(source, park, int(lo), int(hi))
-    from . import servernwp
+    from . import dbnwp, servernwp
+    if dbnwp.is_source(source) and dbnwp.active():
+        lo, hi = lead or dbnwp.DEFAULT_LEAD
+        return dbnwp.load_weather(source, *site_of(meta), int(lo), int(hi), want)
     if servernwp.is_server(source):
         lo, hi = lead or parkdata.DEFAULT_LEAD
         return servernwp.load_weather(source, *site_of(meta), int(lo), int(hi))
     return load_weather(source, *site_of(meta))
 
 
-def weather_multi(sources: List[str], meta: Dict, lead: Optional[Tuple[int, int]] = None) -> Tuple[pd.DataFrame, List[dict]]:
+def weather_multi(sources: List[str], meta: Dict, lead: Optional[Tuple[int, int]] = None, features=None) -> Tuple[pd.DataFrame, List[dict]]:
     """Weather of a run from several models at once. Every column is prefixed with its model (`srv_icon_d2:temp_2m`), so
     the same input from two models stays two separate columns. Only hours present in every model are kept."""
     frames, notes = [], []
     for s in sources:
-        wx, note = weather_for(s, meta, lead if has_lead(s) else None)
+        want = [f.split(":", 1)[1] for f in features if f.startswith(s + ":")] if features is not None else None
+        wx, note = weather_for(s, meta, lead if has_lead(s) else None, want)
         frames.append(wx.add_prefix(f"{s}:"))
         notes.append(note)
     idx = frames[0].index

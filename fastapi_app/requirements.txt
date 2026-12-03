@@ -17,3 +17,4 @@ psycopg2-binary>=2.9  # imported by utils/tools.py at module level
 tqdm>=4.66
 pvlib>=0.10        # generate_pv.py
 metpy>=1.5         # generate_wind_era5.py
+zarr>=3.1          # Weather tab: ICON-D2 forecasts

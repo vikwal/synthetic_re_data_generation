@@ -1,6 +1,9 @@
-import { initI18n, tr } from "./i18n.js?v=26";
+import { initI18n, tr, isDe } from "./i18n.js?v=41";
 
 initI18n();
+if (isDe) {                                                // the project page has its own German version
+  document.querySelectorAll("a[data-href-de]").forEach((a) => a.setAttribute("href", a.dataset.hrefDe));
+}
 const form = document.getElementById("login-form");
 const err = document.getElementById("login-error");
 const btn = document.getElementById("login-btn");

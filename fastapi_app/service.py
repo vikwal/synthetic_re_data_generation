@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
-from . import analytics, charts, core, storage
+from . import analytics, charts, core, reports, storage
 from .schemas import SolarParams, WindParams
 
 ProgressFn = Callable[[float, str], None]
@@ -45,9 +45,8 @@ def run_scenario(scenario_id: str, progress: ProgressFn) -> str:
         params = SolarParams(**sc["params"])
         if params.lat is None or params.lon is None:
             raise ValueError("Pick a location before running.")
-        overrides = params.model_dump(exclude={"lat", "lon", "weather_source"})
-        df, summary = core.generate_solar(params.lat, params.lon, overrides, progress=progress,
-                                          weather_source=params.weather_source)
+        overrides = params.model_dump(exclude={"lat", "lon"})
+        df, summary = core.generate_solar(params.lat, params.lon, overrides, progress=progress)
         public_sites = None
 
     kp = analytics.kpis(df, kind, summary["capacity_w"])
@@ -56,6 +55,7 @@ def run_scenario(scenario_id: str, progress: ProgressFn) -> str:
         "params": params.model_dump(), "summary": summary, "kpis": kp, "sites": public_sites,
     }
     rid = storage.save_result(meta, df)
+    storage.delete_older_results(scenario_id, rid)               # running a scenario again replaces its previous result
     storage.update_scenario(scenario_id, {"last_result_id": rid, "last_run_at": storage.now_iso()})
     return rid
 
@@ -72,6 +72,7 @@ def describe_result(rid: str) -> Dict[str, Any]:
         **meta,
         "dates": sorted({d.strftime("%Y-%m-%d") for d in df.index}),
         "years": sorted({int(y) for y in df.index.year.unique()}),
+        "report": reports.for_result(meta),               # the PV park report, when this result is placed at one
         "features": features,
         "feature_labels": {f: charts.FEATURE_META.get(f, (f, ""))[0] for f in features},
         "turbines": sorted({s["turbine"] for s in sites}),

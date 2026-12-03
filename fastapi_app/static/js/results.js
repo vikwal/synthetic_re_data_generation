@@ -1,6 +1,7 @@
 // Results dashboard: KPI cards + tabbed charts, explorer and data table.
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=28";
 import { h, toast, fmt } from "./ui.js?v=26";
+import { tr } from "./i18n.js?v=41";
 
 const PLOT_CONFIG = { responsive: true, displaylogo: false, modeBarButtonsToRemove: ["lasso2d", "select2d"] };
 
@@ -16,13 +17,17 @@ async function drawFigure(rid, name, params, plotEl) {
   }
 }
 
+const loaders = new WeakMap();           // figure card -> function that loads its chart now (the PDF export needs every chart)
+
 function figureCard(rid, name, { tall = false, tools = null, params = () => ({}) } = {}) {
   const plot = h("div", { class: "plot" });
-  const reload = () => drawFigure(rid, name, params(), plot);
+  let loaded = null;
+  const reload = () => { loaded = drawFigure(rid, name, params(), plot); return loaded; };
   const card = h("div", { class: `card${tall ? " tall" : ""}` }, tools ? tools(reload) : null, plot);
+  loaders.set(card, () => loaded || reload());
   // Lazy-load when the card becomes visible (tab panes start hidden).
   const io = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) { io.disconnect(); reload(); }
+    if (entries.some((e) => e.isIntersecting)) { io.disconnect(); if (!loaded) reload(); }
   });
   queueMicrotask(() => io.observe(card));
   return card;
@@ -180,15 +185,35 @@ function dataPane(res) {
   return [pager, wrap];
 }
 
+// Park report of the results that are open (result id -> report), so the export menu knows whether to offer it.
+const reportOf = {};
+
+// The PV park report: a self-contained HTML page shown as it is.
+function reportPane(res) {
+  const url = `${window.BASE_PATH || ""}/api/results/${res.id}/report`;
+  return [
+    h("div", { class: "report-bar" }, h("span", { class: "hint" }, `${tr("Report for registry park")} ${res.report.id}`)),
+    h("iframe", { class: "report-frame", src: url, sandbox: "", title: res.report.id }),
+  ];
+}
+
 export function exportMenuItems(rid) {
   const dl = (path) => () => { window.location.href = `${window.BASE_PATH || ""}/api/results/${rid}/${path}`; };
-  return [
+  const items = [
     { label: "Download CSV", run: dl("csv") },
     { label: "Download Parquet", run: dl("parquet") },
     { label: "Download summary (JSON)", run: dl("summary.json") },
-    { label: "Print / save as PDF", run: () => window.print() },
   ];
+  if (reportOf[rid]) items.push({ label: "Download report (HTML)", run: dl("report?download=true") });
+  items.push({ label: "Print / save as PDF", run: async () => { if (printPrep) await printPrep(); window.print(); } });
+  return items;
 }
+
+// Print: summary + charts only (Overview, Resource, Performance) on A4 width.
+let printPrep = null, printUndo = null;
+const PRINT_PANES = ["Overview", "Resource", "Performance"], PRINT_PX = 640, PRINT_H = 320, PRINT_H_TALL = 420;
+window.addEventListener("beforeprint", () => { if (printPrep) printPrep(); });
+window.addEventListener("afterprint", () => { if (printUndo) printUndo(); });
 
 export async function mountResults(container, rid) {
   container.replaceChildren(h("div", { class: "note" }, "Loading results…"));
@@ -197,6 +222,8 @@ export async function mountResults(container, rid) {
   catch (e) { container.replaceChildren(h("div", { class: "note" }, e.message)); return; }
 
   const panes = [["Overview", overviewPane], ["Resource", resourcePane], ["Performance", performancePane], ["Explorer", explorerPane], ["Data", dataPane]];
+  reportOf[rid] = res.report || null;
+  if (res.report) panes.push(["Report", reportPane]);                 // only for results placed at one of the report parks
   const tabBar = h("div", { class: "tabs" });
   const body = h("div");
   const built = {};
@@ -220,4 +247,38 @@ export async function mountResults(container, rid) {
     h("p", { class: "hint" }, `${res.scenario_name} · generated ${stamp} · ${fmt(res.rows, 0)} rows`),
     tabBar, body);
   show("Overview");
+
+  let prepared = false;
+  const plots = () => [...body.querySelectorAll(".js-plotly-plot")];
+  printPrep = async () => {
+    if (prepared) return;
+    prepared = true;
+    for (const name of PRINT_PANES) {
+      const pane = body.querySelector(`[data-name="${name}"]`);
+      if (!pane) continue;
+      if (!built[name]) { pane.replaceChildren(...panes.find(([n]) => n === name)[1](res)); built[name] = true; }
+      pane.dataset.wasHidden = pane.hidden ? "1" : "";
+      pane.hidden = false;
+    }
+    document.body.classList.add("printing");
+    // Charts load when they scroll into view; load every chart of the printed tabs now and wait for them.
+    const cards = PRINT_PANES.flatMap((n) => [...body.querySelectorAll(`[data-name="${n}"] .card`)]).filter((c) => loaders.has(c));
+    await Promise.all(cards.map((c) => loaders.get(c)().catch(() => null)));
+    if (window.Plotly) {
+      await Promise.all(plots().map((gd) => window.Plotly.relayout(gd, {
+        autosize: false, width: PRINT_PX, height: gd.closest(".card.tall") ? PRINT_H_TALL : PRINT_H })));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  };
+  printUndo = () => {
+    if (!prepared) return;
+    prepared = false;
+    document.body.classList.remove("printing");
+    for (const name of PRINT_PANES) {
+      const pane = body.querySelector(`[data-name="${name}"]`);
+      if (pane && pane.dataset.wasHidden) pane.hidden = true;
+    }
+    if (window.Plotly) plots().forEach((gd) => window.Plotly.relayout(gd, { autosize: true, width: null, height: null }));
+    window.dispatchEvent(new Event("resize"));
+  };
 }

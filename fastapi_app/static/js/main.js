@@ -1,12 +1,13 @@
 // App shell: scenario sidebar, view routing, run orchestration.
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=28";
 import { h, toast, popMenu } from "./ui.js?v=26";
-import { mountSetup } from "./setup.js?v=26";
-import { mountResults, exportMenuItems } from "./results.js?v=26";
+import { mountSetup } from "./setup.js?v=33";
+import { mountResults, exportMenuItems } from "./results.js?v=30";
 import { mountCompare } from "./compare.js?v=26";
-import { mountModels } from "./models.js?v=26";
+import { mountModels } from "./models.js?v=29";
 import { mountFL } from "./fl.js?v=26";
-import { initI18n, tr } from "./i18n.js?v=26";
+import { mountWeather } from "./weather.js?v=16";
+import { initI18n, tr } from "./i18n.js?v=41";
 
 initI18n();
 fetch(`${window.BASE_PATH || ""}/api/auth/me`).then((r) => r.json()).then((me) => {       // signed-in user chip with a sign-out menu (only when logins are on)
@@ -38,7 +39,7 @@ function syncImmersive() {
   const appEl = document.getElementById("app");
   appEl.classList.toggle("immersive", on);
   // Compare, Pre-trained model and FL model don't use the scenario list.
-  appEl.classList.toggle("no-sidebar", app.view === "compare" || app.view === "models" || app.view === "fl");
+  appEl.classList.toggle("no-sidebar", app.view === "compare" || app.view === "models" || app.view === "fl" || app.view === "weather");
 }
 
 async function refreshList() {
@@ -207,6 +208,27 @@ async function showFL() {
   mountFL(wrap);
 }
 
+// Location of the open scenario, offered as an area in the Weather tab.
+function scenarioPin() {
+  const p = app.current && app.current.params;
+  if (!p) return null;
+  if (p.lat != null && p.lon != null) return { lat: p.lat, lon: p.lon };
+  if (Array.isArray(p.turbines) && p.turbines.length) {
+    return { lat: p.turbines.reduce((a, t) => a + t.lat, 0) / p.turbines.length, lon: p.turbines.reduce((a, t) => a + t.lon, 0) / p.turbines.length };
+  }
+  return null;
+}
+
+async function showWeather() {
+  teardown();
+  app.view = "weather";
+  syncNav();
+  syncImmersive();
+  const wrap = h("div", { style: "flex:1;display:flex;flex-direction:column;overflow:auto" });
+  main.replaceChildren(wrap);
+  app.cleanup = await mountWeather(wrap, { getPin: scenarioPin });
+}
+
 async function showCompare() {
   teardown();
   app.view = "compare";
@@ -222,6 +244,7 @@ async function init() {
     if (b.dataset.view === "compare") showCompare();
     else if (b.dataset.view === "models") showModels();
     else if (b.dataset.view === "fl") showFL();
+    else if (b.dataset.view === "weather") showWeather();
     else { app.view = "workspace"; syncNav(); renderWorkspace(); }
   }));
   $("new-wind").addEventListener("click", () => create("wind"));

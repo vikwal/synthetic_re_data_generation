@@ -52,5 +52,8 @@ configs/round2/_generated/physics_20261113/
 # Python virtual environments
 SytheticVenv/
 
+# Docker compose settings of a machine (cookie secret, database URL): never commit
+.env
+
 # FastAPI app: generated data (scenarios, results, trained models, login users and secret key)
 fastapi_app/storage/

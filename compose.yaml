@@ -4,6 +4,10 @@
 #   SYNTH_BIND=127.0.0.1:                 publish on loopback only, nginx is the way in
 #   SYNTH_RE_BASE_PATH=/synthetic-dashboard
 #   SYNTH_DATA_DIR=/opt/synthetic_data    the copy of fastapi_app/data
+#   SYNTH_REPORTS_DIR=/opt/pv_reports      the PV park reports (SEL<number>.html); mounted read-only at /reports
+#   SYNTH_ZARR_DIR=/home/<user>/data/zarr  the ICON-D2 Zarr stores (Weather tab); mounted read-only at /zarr
+#   SYNTH_RE_GPU_URL=http://100.x.y.z:9000  GPU server (Tailscale address); GRU / TCN / TFT training runs there (see gpu_worker/)
+#   SYNTH_RE_GPU_TOKEN=<secret>            the same secret as on the GPU server
 services:
   synthetic_dashboard:
     build:
@@ -20,7 +24,7 @@ services:
       # Empty locally; behind nginx the prefix is stripped by the proxy and the app builds its links with it.
       - SYNTH_RE_BASE_PATH=${SYNTH_RE_BASE_PATH:-}
       - SYNTH_RE_STORAGE_DIR=/storage
-      # Config file other than config.yaml in the project root (empty = the default one)
+      # Config file other than fastapi_app/dashboard_config.yaml (empty = the default one)
       - SYNTH_RE_CONFIG=${SYNTH_RE_CONFIG:-}
       - SYNTH_RE_ERA5_DIR=${SYNTH_RE_ERA5_DIR:-}
       - SYNTH_RE_ERA5_SOLAR_DIR=${SYNTH_RE_ERA5_SOLAR_DIR:-}
@@ -28,11 +32,16 @@ services:
       # ERA5 grid points from PostgreSQL instead of parquet files (empty = parquet). On the server the database runs on
       # the host, so use host.docker.internal as the host name, e.g. postgresql://user:pw@host.docker.internal:5432/era5
       - SYNTH_RE_ERA5_DB_URL=${SYNTH_RE_ERA5_DB_URL:-}
+      # Training on a GPU server (empty = train on this server)
+      - SYNTH_RE_GPU_URL=${SYNTH_RE_GPU_URL:-}
+      - SYNTH_RE_GPU_TOKEN=${SYNTH_RE_GPU_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - synthetic_storage:/storage
       - ${SYNTH_DATA_DIR:-./fastapi_app/data}:/app/fastapi_app/data:ro
+      - ${SYNTH_ZARR_DIR:-./fastapi_app/data}:/zarr:ro
+      - ${SYNTH_REPORTS_DIR:-./fastapi_app/data}:/reports:ro
     restart: unless-stopped
 
 volumes:

@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <script>window.BASE_PATH = "{{ base }}";</script>
   <link rel="icon" type="image/svg+xml" href="{{ base }}/static/img/favicon.svg">
-  <link rel="stylesheet" href="{{ base }}/static/style.css?v=26">
+  <link rel="stylesheet" href="{{ base }}/static/style.css?v=46">
 </head>
 <body>
   <div id="app">
@@ -17,6 +17,8 @@
         <button class="nav-btn active" data-view="workspace">Workspace</button>
         <button class="nav-btn" data-view="compare">Compare</button>
         <button class="nav-btn" data-view="models">Pre-trained model</button>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <button class="nav-btn" data-view="weather">Weather</button>
         <button class="nav-btn" data-view="fl">FL model</button>
       </nav>
       <div class="spacer"></div>
@@ -66,6 +68,6 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script src="https://cdn.plot.ly/plotly-locale-de-2.35.2.js"></script>
-  <script type="module" src="{{ base }}/static/js/main.js?v=26"></script>
+  <script type="module" src="{{ base }}/static/js/main.js?v=53"></script>
 </body>
 </html>

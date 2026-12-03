@@ -25,7 +25,6 @@ if str(settings.PROJECT_ROOT) not in sys.path:
 from generate_wind_era5 import (  # noqa: E402
     get_turbines, gen_full_dataframe, get_ageing_degradation, interpolate,
 )
-from generate_pv import get_features as get_pv_features, generate_pv_power  # noqa: E402
 
 ProgressFn = Optional[Callable[[float, str], None]]
 
@@ -42,11 +41,23 @@ def _report(progress: ProgressFn, fraction: float, message: str) -> None:
 # --------------------------------------------------------------------------
 # Config / static data
 # --------------------------------------------------------------------------
+# PV defaults of the dashboard (capacity, tilt and azimuth come from the form); the rest are the defaults of main's pv package
+DEFAULT_PV_PARAMS = {
+    "dc_rating_watts": 10000.0, "surface_tilt": 35.0, "surface_azimuth": 180.0, "dc_ac_ratio": 1.0,
+    "gamma_pdc": -0.0035, "mean_eta_inv_nom": 0.96, "eta_inv_ref": 0.9637, "faiman_u0": 25.0, "faiman_u1": 6.84,
+    "albedo": 0.2, "apply_ageing": False, "apply_soiling": False, "random_seed": 42,
+}
+
+
 def load_config() -> dict:
     """Fresh config each call (callers mutate it per run), with absolute paths."""
+    yaml = YAML()
+    yaml.allow_duplicate_keys = True                       # main's config repeats a key (wind_speed_hub) with the same value
     with open(settings.CONFIG_PATH, "r") as fh:
-        config = YAML().load(fh)
+        config = yaml.load(fh)
     config["data"]["wind_ages"] = str(settings.DATA_DIR / "wind_ages.npy")
+    if "pv_params" not in config:
+        config["pv_params"] = dict(DEFAULT_PV_PARAMS)
     return config
 
 
@@ -269,6 +280,119 @@ def _era5_solar_frame(station_id: str) -> pd.DataFrame:
     return out
 
 
+def _solar_from_db() -> bool:
+    """ERA5 solar from PostgreSQL: on when the ERA5 database is configured, unless the solar folders are set or
+    SYNTH_RE_SOLAR_SOURCE=measured asks for the measured station files."""
+    return (bool(settings.ERA5_DB_URL) and not os.environ.get("SYNTH_RE_ERA5_SOLAR_DIR")
+            and os.environ.get("SYNTH_RE_SOLAR_SOURCE", "era5").strip().lower() != "measured")
+
+
+@lru_cache(maxsize=1)
+def _solar_db_cells() -> pd.DataFrame:
+    pool = _era5_db()
+    conn = pool.getconn()
+    try:
+        return pd.read_sql("SELECT grid_id, latitude, longitude FROM era5_solar_grid_points", conn)
+    finally:
+        pool.putconn(conn)
+
+
+@lru_cache(maxsize=1)
+def _cams_stations() -> pd.DataFrame:
+    pool = _era5_db()
+    conn = pool.getconn()
+    try:
+        return pd.read_sql("SELECT station_id, latitude, longitude FROM cams_neighbour_stations", conn)
+    finally:
+        pool.putconn(conn)
+
+
+def _cams_hourly(lat: float, lon: float):
+    """CAMS global irradiance (W/m², hourly mean, label = end of the hour like ERA5) at the nearest CAMS station, from
+    cams_station_radiation_15min (Wh/m² per 15 min, label = end of the interval). No distance limit: the nearest station
+    is always used. None only when the CAMS tables are missing. Returns (series, info)."""
+    try:
+        st = _cams_stations()
+    except Exception:  # noqa: BLE001 - no CAMS tables: ERA5 irradiance
+        return None
+    d = _haversine_km(lat, lon, st["latitude"].astype(float).values, st["longitude"].astype(float).values)
+    i = int(np.argmin(d))
+    sid = st["station_id"].iloc[i]
+    pool = _era5_db()
+    conn = pool.getconn()
+    try:
+        q = pd.read_sql("SELECT ts, ghi_wh_m2 FROM cams_station_radiation_15min WHERE station_id = %s ORDER BY ts",
+                        conn, params=(sid,))
+    finally:
+        pool.putconn(conn)
+    if q.empty:
+        return None
+    idx = pd.DatetimeIndex(pd.to_datetime(q["ts"], utc=True).dt.tz_convert(None))
+    w = pd.Series(q["ghi_wh_m2"].astype(float).values * 4.0, index=idx)      # Wh/m² per 15 min -> W/m²
+    w = w[~w.index.duplicated(keep="first")]
+    g = w.groupby(w.index.ceil("h"))                                         # 4 quarters ending at :15, :30, :45, :00
+    hourly = g.mean().where(g.count() == 4).clip(lower=0.0)
+    return hourly, {"station_id": str(sid), "distance_km": float(d[i])}
+
+
+def _era5_solar_frame_db(lat: float, lon: float):
+    """Hourly ERA5 inputs at a site from PostgreSQL, in the layout the PV code expects (ghi/dhi as DWD J/cm² per 10 min,
+    °C, m/s). Irradiance comes from the nearest cell of era5_solar, temperature and wind from the nearest ERA5 wind point
+    (table era5). Returns (frame, weather info, altitude in m)."""
+    cells = _solar_db_cells()
+    dist = _haversine_km(lat, lon, cells["latitude"].astype(float).values, cells["longitude"].astype(float).values)
+    cell = cells.iloc[int(np.argmin(dist))]
+    pool = _era5_db()
+    conn = pool.getconn()
+    try:
+        sol = pd.read_sql("SELECT valid_time, ssrd, fdir FROM era5_solar WHERE grid_id = %s ORDER BY valid_time",
+                          conn, params=(int(cell["grid_id"]),))
+    finally:
+        pool.putconn(conn)
+    if sol.empty:
+        raise ValueError("No ERA5 irradiance in the database near this location.")
+    sol.index = pd.to_datetime(sol.pop("valid_time"), utc=True).dt.tz_convert(None)   # naive UTC, label = end of the hour
+    sol = sol[~sol.index.duplicated(keep="first")]
+
+    near = find_nearest_grid_point(lat, lon)
+    met = load_grid_point_data(near["filename"]) if near else None
+    if met is None or not all(c in met.columns for c in ("temp_2m", "u_wind_10m", "v_wind_10m")):
+        raise ValueError("No ERA5 temperature and wind in the database near this location.")
+    met = met[["temp_2m", "u_wind_10m", "v_wind_10m"]]
+    met.index = pd.to_datetime(met.index, utc=True).tz_convert(None)
+    met = met[~met.index.duplicated(keep="first")]
+
+    df = sol.join(met, how="inner").dropna()
+    if df.empty:
+        raise ValueError("No common hours of ERA5 irradiance and temperature/wind for this location.")
+    ghi = (df["ssrd"].astype(float) / 3600.0).clip(lower=0)                 # J/m² per hour -> W/m²
+    dhi = ((df["ssrd"] - df["fdir"]).astype(float) / 3600.0).clip(lower=0).clip(upper=ghi)
+    cams_info = None
+    cams = _cams_hourly(lat, lon)
+    if cams is not None:                                                    # CAMS global irradiance at the nearest station
+        c_ghi, cams_info = cams
+        c = c_ghi.reindex(df.index)
+        kd = (dhi / ghi).where(ghi > 1.0, 1.0).clip(0.0, 1.0)               # ERA5 diffuse share, applied to the CAMS GHI
+        cams_info["fallback_share"] = float(c.isna().mean())
+        ghi = c.where(c.notna(), ghi)                                       # hours without CAMS keep the ERA5 value
+        dhi = (ghi * kd).clip(lower=0.0).clip(upper=ghi)
+    temp = df["temp_2m"].astype(float)
+    out = pd.DataFrame({
+        "ghi": ghi * 600.0 / 1e4, "dhi": dhi * 600.0 / 1e4,
+        "temperature_2m": temp - 273.15 if temp.mean() > 100 else temp,
+        "wind_speed": np.hypot(df["u_wind_10m"].astype(float), df["v_wind_10m"].astype(float)),
+    })
+    out.index.name = "timestamp"
+    try:                                                                      # the solar grid has no elevation: nearest DWD station
+        altitude = float(find_nearest_station(lat, lon)["altitude"])
+    except Exception:  # noqa: BLE001
+        altitude = 0.0
+    info = {"source": "era5_database", "lat": float(cell["latitude"]), "lon": float(cell["longitude"]),
+            "distance_km": float(dist.min()), "start": str(out.index.min()), "end": str(out.index.max()),
+            "irradiance": "cams_station" if cams_info else "era5", "cams": cams_info}
+    return out, info, altitude
+
+
 def grid_points_in_bounds(south: float, west: float, north: float, east: float, limit: int = 3000) -> List[List[float]]:
     points, _, _ = grid_index()
     if len(points) == 0:
@@ -333,6 +457,31 @@ def find_nearest_station(lat: float, lon: float) -> dict:
         "station_id": row["station_id"], "lat": float(row["latitude"]), "lon": float(row["longitude"]),
         "altitude": float(row["station_height"]), "distance_km": float(d.min()),
     }
+
+
+def solar_location_info(lat: float, lon: float) -> dict:
+    """What the solar setup shows for a pin: where irradiance and weather come from."""
+    out = {"irradiance": None, "weather": None}
+    if settings.ERA5_DB_URL and _solar_from_db():
+        try:
+            st = _cams_stations()
+            d = _haversine_km(lat, lon, st["latitude"].astype(float).values, st["longitude"].astype(float).values)
+            i = int(np.argmin(d))
+            out["irradiance"] = {"source": "CAMS", "station_id": str(st["station_id"].iloc[i]), "distance_km": round(float(d[i]), 1)}
+        except Exception:  # noqa: BLE001 - no CAMS tables: ERA5 cell
+            cells = _solar_db_cells()
+            d = _haversine_km(lat, lon, cells["latitude"].astype(float).values, cells["longitude"].astype(float).values)
+            i = int(np.argmin(d))
+            out["irradiance"] = {"source": "ERA5", "lat": float(cells["latitude"].iloc[i]), "lon": float(cells["longitude"].iloc[i]),
+                                 "distance_km": round(float(d[i]), 1)}
+        near = find_nearest_grid_point(lat, lon)
+        if near:
+            out["weather"] = {"source": "ERA5", "lat": near["grid_lat"], "lon": near["grid_lon"], "distance_km": round(near["distance_km"], 1)}
+    else:
+        st = find_nearest_station(lat, lon)
+        src = {"source": "DWD", "station_id": str(st["station_id"]), "distance_km": round(st["distance_km"], 1)}
+        out["irradiance"], out["weather"] = src, dict(src)
+    return out
 
 
 def load_grid_point_data(filename: str) -> Optional[pd.DataFrame]:
@@ -571,33 +720,80 @@ def generate_wind_park(turbines, apply_ageing=False, apply_wake=True, wake_decay
 # --------------------------------------------------------------------------
 # Solar generation
 # --------------------------------------------------------------------------
-def _external_solar_frame(lat: float, lon: float, params: dict, progress: ProgressFn):
-    """Hourly inputs for a site from the external weather service (cached per user), in the layout the PV code expects
-    (ghi/dhi as DWD J/cm² per 10 min, like the ERA5 frame above). Returns (frame, weather info)."""
-    from . import pvservice
-    raw, info = pvservice.get_location_data(lat, lon, progress)
-    if info.get("altitude") is not None:
-        params["altitude"] = info["altitude"]
-    params["latitude"], params["longitude"] = lat, lon
-    data = pd.DataFrame({"ghi": raw["ghi"] * 600.0 / 1e4, "dhi": raw["dhi"] * 600.0 / 1e4,
-                         "temperature_2m": raw["temperature_2m"], "wind_speed": raw["wind_speed"]}, index=raw.index)
-    data.index.name = "timestamp"
-    return data, {"source": "external", "service": info.get("service"), "cached": bool(info.get("cached")),
-                  "lat": info.get("lat"), "lon": info.get("lon"), "start": info.get("start"), "end": info.get("end")}
+def _pv_drivers(data: pd.DataFrame, label: str, src_step: str) -> pd.DataFrame:
+    """Hourly drivers for the pv chain (interval-start labels, UTC) from a frame in the dashboard's solar layout:
+    ghi/dhi as DWD J/cm² per 10 min, temperature_2m in °C, wind_speed in m/s. `label` says how the source labels its
+    intervals ('end' for DWD and ERA5, 'start' otherwise), `src_step` is the source interval (e.g. '10min')."""
+    from pv import timebase
+    d = pd.DataFrame({
+        "ghi": data["ghi"].astype(float) * 1e4 / 600.0,
+        "dhi": data["dhi"].astype(float) * 1e4 / 600.0,
+        "temp_air": data["temperature_2m"].astype(float),
+        "wind_speed": data["wind_speed"].astype(float),
+    }, index=pd.to_datetime(data.index))
+    d.index = d.index.tz_localize("UTC") if d.index.tz is None else d.index.tz_convert("UTC")
+    d = d[~d.index.duplicated(keep="first")].sort_index()
+    drv = timebase.to_step_mean(d, label, src_step, "1h")
+    drv["ghi"] = drv["ghi"].clip(lower=0.0)
+    drv["dhi"] = drv["dhi"].clip(lower=0.0).clip(upper=drv["ghi"])
+    return drv
 
 
-def generate_solar(lat: float, lon: float, pv_overrides: Optional[dict] = None, progress: ProgressFn = None,
-                   weather_source: str = "stations"):
-    """PV power for a site, driven by the nearest DWD station's irradiance/weather, or by the external weather service."""
+def _pv_park_config(params: dict, lat: float, lon: float, altitude: float) -> dict:
+    """The dashboard's PV parameters as a config of main's pv package (pv.config.from_legacy)."""
+    from pv import config as pvcfg
+    p = dict(params)
+    if p.get("surface_tilt") is not None:                      # the form's tilt/azimuth win over any list in the config
+        p["tilt_az_list"] = [[float(p["surface_tilt"]), float(p.get("surface_azimuth", 180.0))]]
+    p.setdefault("mean_eta_inv_nom", p.get("eta_inv_nom", 0.96))
+    p["apply_soiling"] = False                                 # needs PM and rain series the dashboard does not have
+    if not p.get("commissioning_date"):
+        p["apply_ageing"] = False
+    return pvcfg.from_legacy(p, "dashboard", lat, lon, altitude)
+
+
+def _run_pv_chain(cfg: dict, drv: pd.DataFrame) -> pd.DataFrame:
+    """Run the park config on the drivers; returns the frame the dashboard stores (power, plane-of-array irradiance)."""
+    import pvlib
+    from pv import chain, timebase, transposition
+    res = chain.run_park(cfg, drv)
+
+    # direct / diffuse plane-of-array irradiance (run_park returns only the global one), share-weighted over the arrays
+    sp, _, dni = chain.prepare_sun(cfg, drv)
+    albedo = pd.Series(float(cfg["transposition"]["albedo"]), index=drv.index)
+    dni_extra = pvlib.irradiance.get_extra_radiation(timebase.centre(drv.index))
+    dni_extra.index = drv.index
+    direct = pd.Series(0.0, index=drv.index)
+    diffuse = pd.Series(0.0, index=drv.index)
+    for a in cfg["arrays"]:
+        p = transposition.poa(drv["ghi"], drv["dhi"], dni, sp, a["tilt"], a["azimuth"], albedo, dni_extra,
+                              model=cfg["transposition"]["model"], iam_model=cfg["transposition"]["iam"])
+        direct += p["poa_direct"] * a["share"]
+        diffuse += p["poa_diffuse"] * a["share"]
+
+    out = pd.DataFrame(index=drv.index)
+    out["ghi"], out["dhi"] = drv["ghi"], drv["dhi"]
+    out["temperature_2m"], out["wind_speed"] = drv["temp_air"], drv["wind_speed"]
+    out["power"] = res["p_ac_w"].where(drv["ghi"].notna())     # hours without irradiance data stay empty, not 0
+    out["Total"], out["Direct"], out["Diffuse"] = res["poa_global"], direct, diffuse
+    out["cell_temperature"] = res["t_cell"]
+    out.index.name = "timestamp"
+    return out
+
+
+def generate_solar(lat: float, lon: float, pv_overrides: Optional[dict] = None, progress: ProgressFn = None):
+    """PV power for a site, driven by ERA5 from PostgreSQL when the database is configured, otherwise by the nearest DWD
+    station's irradiance/weather. The physics is main's pv package (pv.chain), configured from the dashboard's PV parameters."""
     config = load_config()
     params = dict(config["pv_params"])
     params.update({k: v for k, v in (pv_overrides or {}).items() if v is not None})
-    features = config["features"]
 
     station, weather = None, None
-    if weather_source == "external":
-        params.setdefault("altitude", 0.0)
-        data, weather = _external_solar_frame(lat, lon, params, progress)
+    if _solar_from_db():
+        _report(progress, 0.2, "Reading ERA5 weather from the database")
+        data, weather, altitude = _era5_solar_frame_db(lat, lon)
+        params["latitude"], params["longitude"], params["altitude"] = lat, lon, altitude
+        label, src_step = "end", "1h"                          # ERA5 labels the end of the hour
     else:
         _report(progress, 0.1, "Finding nearest weather station")
         station = find_nearest_station(lat, lon)
@@ -613,22 +809,18 @@ def generate_solar(lat: float, lon: float, pv_overrides: Optional[dict] = None, 
         _report(progress, 0.3, "Reading station data")
         if era5:
             data = _era5_solar_frame(station["station_id"])
+            label, src_step = "end", "1h"                      # ERA5 labels the end of the hour
         else:
             data = pd.read_csv(path, sep=",")
             data["timestamp"] = pd.to_datetime(data["timestamp"])
             data = data.set_index("timestamp")
+            label, src_step = "end", "10min"                   # DWD labels the end of the 10-minute interval
 
-    _report(progress, 0.5, "Computing irradiance on the panel")
-    irr, cell_t = get_pv_features(data=data, features=features, params=params)
-    _report(progress, 0.8, "Computing PV power")
-    data["power"] = generate_pv_power(total_irradiance=irr["poa_global"], cell_temperature=cell_t, params=params)
-    data["Total"] = irr["poa_global"]
-    data["Direct"] = irr["poa_direct"]
-    data["Diffuse"] = irr["poa_diffuse"]
-
-    data = data.resample("h").mean(numeric_only=True)
-    data = data.drop(columns=["station_id"], errors="ignore")
-    data = clean_index(data)
+    _report(progress, 0.5, "Preparing the PV configuration")
+    drv = _pv_drivers(data, label, src_step)
+    cfg = _pv_park_config(params, lat, lon, float(params.get("altitude") or 0.0))
+    _report(progress, 0.7, "Computing irradiance and PV power")
+    data = clean_index(_run_pv_chain(cfg, drv))
 
     summary = {
         "capacity_w": float(params["dc_rating_watts"]),

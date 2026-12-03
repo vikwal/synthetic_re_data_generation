@@ -1,7 +1,7 @@
 // Language switch (English / German). English is the source text of the app; German is looked up in lang_de.js.
 // Everything that reaches the page is translated in one place: a DOM pass for text and tooltips, a deep pass for the
 // Plotly figures the server sends, and tr() for browser dialogs. The choice is stored in the browser and applied by a reload.
-import { DE, DE_PATTERNS } from "./lang_de.js?v=26";
+import { DE, DE_PATTERNS } from "./lang_de.js?v=50";
 
 let stored = null;
 try { stored = localStorage.getItem("lang"); } catch (_) { /* storage unavailable */ }

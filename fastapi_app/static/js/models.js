@@ -1,10 +1,10 @@
 // Pre-trained model tab: pre-train on generated data, then fine-tune on real measurements.
-import { api } from "./api.js?v=26";
+import { api } from "./api.js?v=28";
 import { h, toast, fmt } from "./ui.js?v=26";
-import { tr } from "./i18n.js?v=26";
+import { tr } from "./i18n.js?v=41";
 import { plotCards, helpButton, filePicker } from "./compare.js?v=26";
 import { openArchPopup } from "./archinfo.js?v=26";
-import { trackJob, setFinishHandler, takePending } from "./trainpop.js?v=26";
+import { trackJob, setFinishHandler, takePending } from "./trainpop.js?v=27";
 
 const rl = (r) => `${r.scenario_name} · ${r.kind} · ${new Date(r.created).toLocaleString()}`;
 
@@ -145,18 +145,24 @@ export async function mountModels(container) {
         if (s.features && !s.features.includes(f.id)) continue;
         base.push({ ...f, id: `${s.id}:${f.id}`, src: s.id, label: multi ? `${f.label} · ${s.label}` : f.label });
       }
+      for (const f of (s.extra_features || [])) {               // real model layers (ICON-D2): one input per layer, not ticked by default
+        base.push({ id: `${s.id}:${f.id}`, label: multi ? `${f.label} · ${s.label}` : f.label, hint: f.hint, src: s.id, extra: true, height: f.height, pos: base.length });
+      }
     }
     const heights = [...new Set(base.map((f) => f.layer).filter((l) => l !== null && l !== undefined))].sort((x, y) => x - y);
     const layers = new Set(defaultLayers(heights));
     const list = base.filter((f) => f.layer == null || layers.has(f.layer));
-    featSel = new Set(list.filter((f) => ready.length && f.src === ready[0].id).map((f) => f.id));   // default: the first model's inputs
+    featSel = new Set(list.filter((f) => ready.length && f.src === ready[0].id && !f.extra).map((f) => f.id));   // default: the first model's inputs (not the layers)
     let filterSrc = null;                                      // model filter of the dropdown (null = all models)
+    let query = "";                                            // text filter of the dropdown (e.g. "layer 60", "wind")
     // Weather inputs as a multiselect dropdown (checkbox list inside a popover).
     const summary = h("span", { class: "ms-summary" });
     const trigger = h("button", { type: "button", class: "ms-trigger" }, summary, h("span", { class: "ms-caret" }, "▾"));
     const panel = h("div", { class: "ms-panel", hidden: true });
     const boxes = new Map(), rows = new Map();
-    const shown = () => list.filter((f) => !filterSrc || f.src === filterSrc);
+    const visible = (f) => (!filterSrc || f.src === filterSrc) && (!query || `${f.label} ${f.hint || ""}`.toLowerCase().includes(query));
+    const shown = () => list.filter(visible);
+    const applyFilter = () => list.forEach((f) => { rows.get(f.id).style.display = visible(f) ? "" : "none"; });
     const refresh = () => {                                    // every selected input shown as a green-bordered chip
       const chosen = list.filter((f) => featSel.has(f.id));
       summary.replaceChildren(...(chosen.length ? chosen.map((f) => h("span", { class: "ms-chip" }, f.label,
@@ -175,16 +181,28 @@ export async function mountModels(container) {
         onclick: () => {
           filterSrc = id;
           filterBtns.forEach(([bid, btn]) => btn.classList.toggle("on", bid === id));
-          list.forEach((f) => { rows.get(f.id).style.display = !filterSrc || f.src === filterSrc ? "" : "none"; });
+          applyFilter();
         } }, text);
       return [id, b];
     });
     // One toolbar row: model filter on the left, Select all / Clear on the right, all in the same small size.
+    // One sort button for the model layers: lowest layer first (default) or highest first. The surface inputs stay on top.
+    let layersDesc = false;
+    const sortBtn = h("button", { type: "button", class: "btn small", onclick: () => {
+      layersDesc = !layersDesc;
+      sortBtn.textContent = tr(layersDesc ? "Layers: highest first ↓" : "Layers: lowest first ↑");
+      list.filter((f) => f.extra).sort((a, b) => (layersDesc ? b.height - a.height : a.height - b.height) || a.pos - b.pos)
+        .forEach((f) => panel.append(rows.get(f.id)));
+    } }, tr("Layers: lowest first ↑"));
+    const search = h("input", { type: "search", class: "ms-search", placeholder: "Search inputs, e.g. wind or layer 60", "aria-label": "Search inputs",
+      oninput: () => { query = search.value.trim().toLowerCase(); applyFilter(); } });
     panel.append(h("div", { class: "ms-actions ms-bar" },
         h("div", { class: "ms-filter" }, ...(multi ? filterBtns.map(([, b]) => b) : [])),
         h("div", { class: "ms-acts" },
+          list.some((f) => f.extra) ? sortBtn : null,
           h("button", { type: "button", class: "btn small", onclick: () => setAll(true) }, "Select all"),
           h("button", { type: "button", class: "btn small", onclick: () => setAll(false) }, "Clear"))),
+      ...(list.some((f) => f.extra) ? [h("div", { class: "ms-searchrow" }, search)] : []),
       ...list.map((f) => {
         const cb = h("input", { type: "checkbox", checked: featSel.has(f.id) });
         boxes.set(f.id, cb);
